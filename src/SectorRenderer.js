@@ -29,6 +29,7 @@ export class SectorRenderer {
     pixelRatio = 1,
     projection,
     textureProvider = null,
+    textureKeys,
     materialAnimations = [],
     debug = null
   }) {
@@ -52,6 +53,7 @@ export class SectorRenderer {
       projection,
       mesh: sceneBuild?.mesh ?? null,
       textureProvider,
+      textureKeys,
       materialAnimations: this.materialAnimations,
       onLifecycleChange: ({ state, error }) => {
         this.rendererLifecycle = state;
@@ -63,6 +65,7 @@ export class SectorRenderer {
             gpu: {
               ...this.debugSnapshot.gpu,
               lifecycle: state,
+              textureResidency: this.host?.textureRegistry?.residency ?? null,
               restoreError: this.restoreError,
               ...(textureStats
                 ? { texturesLoaded: textureStats.loaded, texturesTotal: textureStats.total }
@@ -110,15 +113,27 @@ export class SectorRenderer {
     };
   }
 
+  /** Replace the resident set without rebuilding geometry. @param {string[]|Set<string>} textureKeys */
+  syncTextures(textureKeys) {
+    this.host.syncTextures(textureKeys);
+    const gpu = this.debugSnapshot.gpu;
+    this.debugSnapshot = this.createSnapshot({
+      renderMs: gpu.renderMs,
+      drawCallCount: gpu.drawCalls,
+      texturedDrawCallCount: gpu.texturedDrawCalls
+    });
+  }
+
   /**
-   * Builds and uploads a replacement static world while retaining the canvas, context, and textures.
+   * Replace static geometry and optionally the resident set in a single transaction.
    * The old mesh/world remain installed if building or uploading the replacement throws.
    * @param {import('./contracts.js').SectorRenderWorld} world
+   * @param {{textureKeys?: string[]|Set<string>}} [options]
    */
-  replaceWorld(world) {
+  replaceWorld(world, { textureKeys } = {}) {
     const sceneBuild = this.buildStaticScene(world);
 
-    this.host.replaceStaticMesh(sceneBuild.mesh);
+    this.host.replaceStaticMesh(sceneBuild.mesh, textureKeys);
     this.world = world;
     this.gpuScene = sceneBuild.gpuScene;
     this.meshStats = sceneBuild.meshStats;
@@ -143,6 +158,7 @@ export class SectorRenderer {
       floorMaterialCount: this.meshStats?.floorMaterialCount ?? 0,
       ceilingMaterialCount: this.meshStats?.ceilingMaterialCount ?? 0,
       loadedTextureCount: textureStats.loaded,
+      textureResidency: this.host.textureRegistry?.residency ?? null,
       totalTextureCount: textureStats.total,
       texturedDrawCallCount,
       totalVertexCount: this.meshStats?.vertexCount ?? 0,

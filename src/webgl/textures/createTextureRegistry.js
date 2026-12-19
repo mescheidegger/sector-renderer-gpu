@@ -8,6 +8,17 @@ function isPowerOfTwo(value) {
   return Number.isInteger(value) && value > 0 && (value & (value - 1)) === 0;
 }
 
+/** RGBA8 storage, including every generated level down to 1x1. */
+export function estimateTextureBytes(width, height, useMipmaps) {
+  let bytes = width * height * 4;
+  while (useMipmaps && (width > 1 || height > 1)) {
+    width = Math.max(1, Math.floor(width / 2));
+    height = Math.max(1, Math.floor(height / 2));
+    bytes += width * height * 4;
+  }
+  return bytes;
+}
+
 /** Resolves WebGL1-safe upload state and any shader assistance required by explicit repeat intent. */
 export function resolveTextureSampling({ width, height, wrap = null }) {
   const powerOfTwo = isPowerOfTwo(width) && isPowerOfTwo(height);
@@ -93,14 +104,17 @@ function runTextureUploadStage(gl, stage, operation) {
   throwIfWebGLError(gl, `Texture GPU upload during ${stage}`);
 }
 
-function* uploadImageTextureSteps(gl, texture, image, anisotropySupport, sampling) {
+function* uploadImageTextureSteps(gl, texture, image, anisotropySupport, sampling, timing) {
+  let start = performance.now();
   runTextureUploadStage(gl, 'image upload', () => {
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
   });
+  timing.uploadMs += performance.now() - start;
   yield;
 
+  start = performance.now();
   runTextureUploadStage(gl, 'mipmap/sampling configuration', () => {
     gl.bindTexture(gl.TEXTURE_2D, texture);
     const gpuWrap = sampling.gpuWrap === 'repeat' ? gl.REPEAT : gl.CLAMP_TO_EDGE;
@@ -113,6 +127,7 @@ function* uploadImageTextureSteps(gl, texture, image, anisotropySupport, samplin
 
     applySamplingPolicy(gl, { useMipmaps: sampling.useMipmaps, anisotropySupport });
   });
+  timing.uploadMs += performance.now() - start;
 }
 
 function initializeFallbackTexture(gl, texture) {
@@ -138,13 +153,13 @@ function getMaxTextureSize(gl) {
 }
 
 /** Uploads all preloaded textures and exposes key-based lookup/stat helpers. */
-export function* createTextureRegistrySteps(gl, textureKeys, textureProvider, canDelete = () => !gl.isContextLost?.()) {
+export function* createTextureRegistrySteps(gl, textureKeys, textureProvider, canDelete = () => !gl.isContextLost?.(), previous = null) {
   assertTextureKeys(textureKeys);
   const records = new Map();
-  const glTextureByUploadKey = new Map();
-  const imageByUploadKey = new Map();
-  const samplingByUploadKey = new Map();
+  const allocations = new Map();
   const createdTextures = new Set();
+  const timing = { uploadMs: 0 };
+  let addedBytes = 0;
   const anisotropySupport = getAnisotropySupport(gl);
   const maxTextureSize = textureKeys.length > 0 ? getMaxTextureSize(gl) : null;
 
@@ -190,18 +205,19 @@ export function* createTextureRegistrySteps(gl, textureKeys, textureProvider, ca
         sourceSize: sourceSize ?? Object.freeze({ w: width, h: height })
       };
 
-      const priorImage = imageByUploadKey.get(uploadKey);
+      const prior = allocations.get(uploadKey) ?? previous?.allocations.get(uploadKey);
+      const priorImage = prior?.image;
       if (priorImage && priorImage !== image) {
         throw new Error(`[SectorRenderer] Texture uploadKey "${uploadKey}" is associated with a different image object.`);
       }
-      const priorSampling = samplingByUploadKey.get(uploadKey);
+      const priorSampling = prior?.sampling;
       if (priorSampling && (
         priorSampling.gpuWrap !== sampling.gpuWrap
         || priorSampling.useMipmaps !== sampling.useMipmaps
       )) {
         throw new Error(`[SectorRenderer] Texture uploadKey "${uploadKey}" has conflicting wrap requirements.`);
       }
-      let texture = glTextureByUploadKey.get(uploadKey);
+      let texture = prior?.texture;
       if (!texture) {
         texture = gl.createTexture();
         if (!texture) {
@@ -210,18 +226,22 @@ export function* createTextureRegistrySteps(gl, textureKeys, textureProvider, ca
         createdTextures.add(texture);
         try {
           clearWebGLErrors(gl);
+          const start = performance.now();
           initializeFallbackTexture(gl, texture);
+          timing.uploadMs += performance.now() - start;
           yield;
-          yield* uploadImageTextureSteps(gl, texture, image, anisotropySupport, sampling);
+          yield* uploadImageTextureSteps(gl, texture, image, anisotropySupport, sampling, timing);
         } catch (error) {
           throw new Error(
             `[SectorRenderer] Failed to create texture asset "${key}": ${error?.message ?? error}`,
             { cause: error }
           );
         }
-        glTextureByUploadKey.set(uploadKey, texture);
-        imageByUploadKey.set(uploadKey, image);
-        samplingByUploadKey.set(uploadKey, sampling);
+        const bytes = estimateTextureBytes(sourceWidth, sourceHeight, sampling.useMipmaps);
+        addedBytes += bytes;
+        allocations.set(uploadKey, { texture, image, sampling, bytes });
+      } else {
+        allocations.set(uploadKey, prior);
       }
       record.texture = texture;
       record.loaded = true;
@@ -230,58 +250,52 @@ export function* createTextureRegistrySteps(gl, textureKeys, textureProvider, ca
       yield;
     }
 
-    const getStats = () => {
-      let loaded = 0;
-      let failed = 0;
-
-      for (const record of records.values()) {
-        if (record.loaded) loaded += 1;
-        if (record.failed) failed += 1;
-      }
-
-      return {
-        total: records.size,
-        loaded,
-        failed,
-        uploadedTextures: glTextureByUploadKey.size
-      };
-    };
-
+    if (!canDelete()) throw new Error('[SectorRenderer] Context lost during texture upload.');
+    const retained = allocations.size - createdTextures.size;
+    const residency = Object.freeze({
+      keys: Object.freeze([...records.keys()]),
+      allocations: allocations.size,
+      gpuBytes: [...allocations.values()].reduce((sum, allocation) => sum + allocation.bytes, 0),
+      peakGpuBytes: (previous?.residency.gpuBytes ?? 0) + addedBytes,
+      uploaded: createdTextures.size,
+      retained,
+      released: (previous?.allocations.size ?? 0) - retained,
+      uploadMs: timing.uploadMs
+    });
     completed = true;
-    return {
-      get(materialKey) {
-        return materialKey ? records.get(materialKey) ?? null : null;
-      },
-      getStats,
-      destroy() {
-        for (const texture of createdTextures) {
-          if (!gl.isContextLost?.()) gl.deleteTexture(texture);
-        }
-        createdTextures.clear();
-        glTextureByUploadKey.clear();
-        imageByUploadKey.clear();
-        samplingByUploadKey.clear();
-        records.clear();
-      }
-    };
+    return makeRegistry(gl, records, allocations, residency);
   } finally {
-    // Closing the iterator cancels staging, including when suspended between uploads.
-    if (!completed) {
-      if (canDelete()) {
-        for (const texture of createdTextures) gl.deleteTexture(texture);
-      }
-      createdTextures.clear();
-      records.clear();
-      glTextureByUploadKey.clear();
-      imageByUploadKey.clear();
-      samplingByUploadKey.clear();
+    // Never delete borrowed handles on upload failure or cancelled preparation.
+    if (!completed && canDelete()) {
+      for (const texture of createdTextures) gl.deleteTexture(texture);
     }
   }
 }
 
+// Keep only the current records and handles, never a chain of previous registries.
+function makeRegistry(gl, records, allocations, residency) {
+  return {
+    allocations,
+    residency,
+    get(materialKey) {
+      return materialKey ? records.get(materialKey) ?? null : null;
+    },
+    getStats() {
+      return { total: records.size, loaded: records.size, failed: 0, uploadedTextures: allocations.size };
+    },
+    destroy(successor = null) {
+      for (const [key, { texture }] of allocations) {
+        if (!successor?.allocations.has(key) && !gl.isContextLost?.()) gl.deleteTexture(texture);
+      }
+      allocations.clear();
+      records.clear();
+    }
+  };
+}
+
 /** Synchronous compatibility path; uses exactly the same upload and rollback steps. */
-export function createTextureRegistry(gl, textureKeys, textureProvider) {
-  const steps = createTextureRegistrySteps(gl, textureKeys, textureProvider);
+export function createTextureRegistry(gl, textureKeys, textureProvider, previous = null) {
+  const steps = createTextureRegistrySteps(gl, textureKeys, textureProvider, undefined, previous);
   let result;
   do { result = steps.next(); } while (!result.done);
   return result.value;

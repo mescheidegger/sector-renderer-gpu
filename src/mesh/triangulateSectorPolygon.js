@@ -6,10 +6,11 @@ const EPSILON = 1e-6;
 function polygonSignedArea(vertices) {
   let area = 0;
   const count = vertices.length;
-  for (let i = 0; i < count; i += 1) {
+  const origin = vertices[0];
+  for (let i = 1; i < count - 1; i += 1) {
     const a = vertices[i];
-    const b = vertices[(i + 1) % count];
-    area += (a.x * b.y) - (b.x * a.y);
+    const b = vertices[i + 1];
+    area += ((a.x - origin.x) * (b.y - origin.y)) - ((b.x - origin.x) * (a.y - origin.y));
   }
   return area * 0.5;
 }
