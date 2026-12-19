@@ -47,6 +47,15 @@ export function createWallPrimitive({
     lightLevel: resolveSectorLightLevel(sector),
     material: resolveWallMaterial(wall),
     uvScale: Number.isFinite(wall.uvScale) && wall.uvScale > 0 ? wall.uvScale : null,
+    uvScaleV: Number.isFinite(wall.uvScaleV) && wall.uvScaleV > 0 ? wall.uvScaleV : null,
+    uvOffsetV: Number.isFinite(wall.uvOffsetV) ? wall.uvOffsetV : 0,
+    // Keep the authored span as the mirror anchor through seam clipping and
+    // coplanar deduplication. Reversing each resulting piece would break U
+    // continuity, and 1-U would change the crop on sub-repeat signs/panels.
+    ...(wall.uvFlipU === true ? {
+      uvFlipU: true,
+      uvWallLength: Math.hypot(b.x - a.x, b.y - a.y)
+    } : {}),
     portalTo: wall.portalTo ?? null,
     backSectorId: backSector?.id ?? null,
     backSectorFloor: backSector?.floor ?? null,

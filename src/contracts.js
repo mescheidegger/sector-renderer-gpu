@@ -101,7 +101,7 @@
  * @typedef {{enabled?:boolean,targetSeamKey?:string,targetWallRef?:WallRef}} RendererSeamDebugOptions
  * @typedef {{seam?:RendererSeamDebugOptions}} RendererDebugOptions
  * @typedef {import('./textureProvider.js').TextureProvider} TextureProvider
- * @typedef {{world?:SectorRenderWorld,canvas?:HTMLCanvasElement,container?:HTMLElement,width?:number,height?:number,pixelRatio?:number,projection?:RendererProjection,textureProvider:TextureProvider,materialAnimations?:MaterialAnimation[],debug?:RendererDebugOptions}} SectorRendererOptions
+ * @typedef {{world?:SectorRenderWorld,canvas?:HTMLCanvasElement,container?:HTMLElement,width?:number,height?:number,pixelRatio?:number,projection?:RendererProjection,textureProvider:TextureProvider,textureKeys?:string[]|Set<string>,materialAnimations?:MaterialAnimation[],debug?:RendererDebugOptions}} SectorRendererOptions
  */
 
 const fail = (message) => { throw new TypeError(`[SectorRenderer] ${message}`); };

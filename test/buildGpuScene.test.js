@@ -40,7 +40,9 @@ test('builds simple polygons with either winding and with concavity', () => {
   const polygons = [
     [{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 3 }, { x: 0, y: 3 }],
     [{ x: 0, y: 3 }, { x: 4, y: 3 }, { x: 4, y: 0 }, { x: 0, y: 0 }],
-    [{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 3 }, { x: 2, y: 1 }, { x: 0, y: 3 }]
+    [{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 3 }, { x: 2, y: 1 }, { x: 0, y: 3 }],
+    [{ x: 1e9, y: 1e9 + 3 }, { x: 1e9 + 4, y: 1e9 + 3 },
+      { x: 1e9 + 4, y: 1e9 }, { x: 1e9, y: 1e9 }]
   ];
 
   for (const [index, vertices] of polygons.entries()) {

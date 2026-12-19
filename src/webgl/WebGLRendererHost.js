@@ -8,7 +8,8 @@ import { createIdentityMat4, createLookAtMat4, createPerspectiveMat4, multiplyMa
 import { uploadStaticMesh } from './mesh/uploadStaticMesh.js';
 import { TEXTURED_FRAGMENT_SHADER, TEXTURED_VERTEX_SHADER } from './shaders/texturedShaders.js';
 import { configureWebGLState } from './state/configureWebGLState.js';
-import { createTextureRegistrySteps } from './textures/createTextureRegistry.js';
+import { createTextureRegistry, createTextureRegistrySteps } from './textures/createTextureRegistry.js';
+import { assertTextureKeys } from '../textureProvider.js';
 import { cleanupCanvasTarget, resolveCanvasTarget } from './canvas/resolveCanvasTarget.js';
 import { resolveViewportSize } from './canvas/resolveViewportSize.js';
 import { resolveProjection } from './resolveProjection.js';
@@ -24,6 +25,10 @@ export const SURFACE_SEPARATION_EPSILON = 0.001;
 const TRANSPARENT_WORLD_DEPTH_EPSILON = 0.000001;
 
 const PRESENTATION_QUAD_INDICES = Object.freeze([0, 1, 2, 0, 2, 3]);
+
+function snapshotKeys(keys) {
+  return Object.freeze([...assertTextureKeys(keys instanceof Set ? [...keys] : keys)]);
+}
 
 export const DEFAULT_WORLD_QUAD_ALPHA_CUTOFF = 0.5;
 
@@ -282,6 +287,7 @@ export class WebGLRendererHost {
     projection,
     mesh,
     textureProvider,
+    textureKeys,
     materialAnimations = new Map(),
     onLifecycleChange = null
   }) {
@@ -313,6 +319,7 @@ export class WebGLRendererHost {
     this.initMs = 0;
     try {
       this.projection = resolveProjection(projection);
+      if (textureKeys !== undefined) this.textureKeys = snapshotKeys(textureKeys);
       this.materialAnimations = materialAnimations;
       this.installContextListeners();
       this.resize(width, height, { pixelRatio });
@@ -629,7 +636,19 @@ export class WebGLRendererHost {
     }
   }
 
-  replaceStaticMesh(mesh) {
+  syncTextures(textureKeys) {
+    if (this.lifecycle !== 'ready') {
+      throw new Error(`[SectorRenderer] Texture synchronization requires a ready renderer (currently ${this.lifecycle}).`);
+    }
+    const keys = snapshotKeys(textureKeys);
+    const previous = this.textureRegistry;
+    const next = createTextureRegistry(this.gl, keys, this.textureProvider, previous);
+    this.textureRegistry = next;
+    this.textureKeys = keys;
+    previous.destroy(next);
+  }
+
+  replaceStaticMesh(mesh, textureKeys) {
     if (this.lifecycle === 'destroyed') {
       throw new Error('[SectorRenderer] Cannot replace the world after renderer destruction.');
     }
@@ -637,6 +656,9 @@ export class WebGLRendererHost {
       throw new Error('[SectorRenderer] Await prepareSharedResources() before installing a world.');
     }
     if (this.lifecycle === 'lost' || this.lifecycle === 'restoring') {
+      if (textureKeys !== undefined) {
+        throw new Error('[SectorRenderer] Texture synchronization requires a ready renderer.');
+      }
       this.staticMesh = mesh;
       return;
     }
@@ -644,6 +666,11 @@ export class WebGLRendererHost {
     let nextMeshBuffers;
     try {
       nextMeshBuffers = uploadStaticMesh(this.gl, mesh);
+      // The new mesh remains unpublished until all requested uploads succeed.
+      if (textureKeys !== undefined) this.syncTextures(textureKeys);
+    } catch (error) {
+      if (!this.gl.isContextLost?.()) deleteStaticMeshBuffers(this.gl, nextMeshBuffers);
+      throw error;
     } finally {
       // Mesh staging binds its new buffers even when an upload fails.
       this.invalidateBufferBindingState();
